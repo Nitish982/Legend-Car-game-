@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Legend Car Racing</title>
+  <style>
+    *{box-sizing:border-box; -webkit-tap-highlight-color: transparent;}
+    body{
+      margin:0; background:#0b1220; color:#fff; font-family:system-ui, Arial;
+      display:flex; justify-content:center; align-items:center; min-height:100vh;
+    }
+    .wrap{
+      width:min(420px, 100vw);
+      padding:14px;
+    }
+    .topbar{
+      display:flex; justify-content:space-between; gap:10px; align-items:center;
+      margin-bottom:10px;
+    }
+    .card{
+      background:#121a2b; border:1px solid #1f2a44; border-radius:16px;
+      padding:10px 12px; flex:1;
+    }
+    .label{font-size:12px; color:#9fb0d0; font-weight:700;}
+    .value{font-size:18px; font-weight:900; margin-top:3px;}
+    canvas{
+      width:100%; height:auto;
+      background:linear-gradient(#0f1730,#0b1220);
+      border:1px solid #1f2a44; border-radius:18px; display:block;
+      touch-action: none;
+    }
+    .controls{
+      display:flex; gap:10px; margin-top:10px;
+    }
+    button{
+      flex:1; padding:14px 12px; border-radius:16px; border:1px solid #1f2a44;
+      background:#1f2a44; color:#fff; font-size:16px; font-weight:800;
+    }
+    .primary{ background:#2563eb; border-color:#2563eb; }
+    .hint{
+      text-align:center; color:#9fb0d0; font-size:12px; margin-top:10px;
+      line-height:1.4;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="card">
+        <div class="label">SCORE</div>
+        <div class="value" id="score">0</div>
+      </div>
+      <div class="card">
+        <div class="label">BEST</div>
+        <div class="value" id="best">0</div>
+      </div>
+      <div class="card">
+        <div class="label">LEVEL</div>
+        <div class="value" id="level">1</div>
+      </div>
+    </div>
+
+    <canvas id="game" width="360" height="640"></canvas>
+
+    <div class="controls">
+      <button id="left">◀ LEFT</button>
+      <button id="start" class="primary">START</button>
+      <button id="right">RIGHT ▶</button>
+    </div>
+
+    <div class="hint">
+      📱 Touch/Swipe: car ko left-right move karo. <br/>
+      🛑 Obstacles se बचो. Score बढ़ता रहेगा. <br/>
+      Tip: Start दबाओ और खेलो!
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+
+  const scoreEl = document.getElementById("score");
+  const bestEl  = document.getElementById("best");
+  const levelEl = document.getElementById("level");
+
+  const btnLeft = document.getElementById("left");
+  const btnRight = document.getElementById("right");
+  const btnStart = document.getElementById("start");
+
+  // ---- Game settings
+  const W = canvas.width;
+  const H = canvas.height;
+
+  const road = { x: 40, y: 0, w: W-80, h: H };     // road area
+  const lanes = 3;
+  const laneW = road.w / lanes;
+
+  let running = false;
+  let score = 0;
+  let best = Number(localStorage.getItem("legend_best") || 0);
+  let level = 1;
+
+  let speed = 3.2;
+  let obstacleRate = 0.018; // spawn probability per frame (adjusted by level)
+
+  const car = {
+    lane: 1,
+    w: 46,
+    h: 76,
+    x: 0,
+    y: H - 110
+  };
+
+  let obstacles = [];
+  let stripeOffset = 0;
+
+  function laneCenter(lane){
+    return road.x + laneW*lane + laneW/2;
+  }
+
+  function resetGame(){
+    score = 0;
+    level = 1;
+    speed = 3.2;
+    obstacleRate = 0.018;
+    obstacles = [];
+    car.lane = 1;
+    updateUI();
+  }
+
+  function updateUI(){
+    scoreEl.textContent = score;
+    bestEl.textContent = best;
+    levelEl.textContent = level;
+  }
+
+  function startGame(){
+    resetGame();
+    running = true;
+    btnStart.textContent = "RESTART";
+  }
+
+  function gameOver(){
+    running = false;
+    if (score > best){
+      best = score;
+      localStorage.setItem("legend_best", best);
+    }
+    updateUI();
+    // Small overlay message
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,0.65)";
+    ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = "#fff";
+    ctx.font = "900 26px system-ui, Arial";
+    ctx.textAlign = "center";
+    ctx.fillText("GAME OVER", W/2, H/2 - 20);
+    ctx.font = "700 16px system-ui, Arial";
+    ctx.fillText("Score: " + score + "  |  Best: " + best, W/2, H/2 + 14);
+    ctx.fillText("Press START to play again", W/2, H/2 + 40);
+    ctx.restore();
+  }
+
+  function moveLane(dir){
+    if (!running) return;
+    car.lane = Math.max(0, Math.min(lanes-1, car.lane + dir));
+  }
+
+  // Touch / Swipe controls
+  let touchStartX = null;
+  canvas.addEventListener("touchstart", (e) => {
+    touchStartX = e.touches[0].clientX;
+  }, {passive:true});
+
+  canvas.addEventListener("touchend", (e) => {
+    if (touchStartX == null) return;
+    const endX = (e.changedTouches && e.changedTouches[0]) ? e.changedTouches[0].clientX : touchStartX;
+    const dx = endX - touchStartX;
+
+    // swipe threshold
+    if (dx > 25) moveLane(1);
+    else if (dx < -25) moveLane(-1);
+    touchStartX = null;
+  }, {passive:true});
+
+  // Button hold support
+  let holdL = null, holdR = null;
+  const startHold = (dir) => {
+    moveLane(dir);
+    return setInterval(() => moveLane(dir), 140);
+  };
+
+  btnLeft.addEventListener("touchstart", (e)=>{ e.preventDefault(); holdL = startHold(-1); }, {passive:false});
+  btnLeft.addEventListener("touchend", ()=>{ clearInterval(holdL); holdL=null; }, {passive:true});
+  btnRight.addEventListener("touchstart", (e)=>{ e.preventDefault(); holdR = startHold(1); }, {passive:false});
+  btnRight.addEventListener("touchend", ()=>{ clearInterval(holdR); holdR=null; }, {passive:true});
+
+  // Click fallback
+  btnLeft.addEventListener("click", ()=>moveLane(-1));
+  btnRight.addEventListener("click", ()=>moveLane(1));
+  btnStart.addEventListener("click", ()=>startGame());
+
+  // Keyboard (optional)
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") moveLane(-1);
+    if (e.key === "ArrowRight") moveLane(1);
+    if (e.key === "Enter") startGame();
+  });
+
+  function spawnObstacle(){
+    // choose lane not always same
+    const lane = Math.floor(Math.random()*lanes);
+    const kind = Math.random() < 0.5 ? "cone" : "car";
+    const w = kind === "cone" ? 34 : 46;
+    const h = kind === "cone" ? 38 : 74;
+    obstacles.push({
+      lane,
+      y: -h - 10,
+      w, h,
+      kind
+    });
+  }
+
+  function rectsHit(a, b){
+    return !(a.x + a.w < b.x || a.x > b.x + b.w || a.y + a.h < b.y || a.y > b.y + b.h);
+  }
+
+  function updateDifficulty(){
+    // level up every 80 points
+    const newLevel = Math.floor(score / 80) + 1;
+    if (newLevel !== level){
+      level = newLevel;
+      speed = 3.2 + (level-1)*0.55;
+      obstacleRate = 0.018 + (level-1)*0.004;
+      updateUI();
+    }
+  }
+
+  function drawRoad(){
+    // road background
+    ctx.fillStyle = "#0b1220";
+    ctx.fillRect(0,0,W,H);
+
+    // road
+    ctx.fillStyle = "#0f1730";
+    ctx.fillRect(road.x, road.y, road.w, road.h);
+
+    // side lines
+    ctx.strokeStyle = "#2b3a63";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(road.x, road.y, road.w, road.h);
+
+    // lane dashed lines
+    ctx.strokeStyle = "#1f2a44";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([14, 14]);
+
+    for(let i=1;i<lanes;i++){
+      const x = road.x + laneW*i;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, H);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // moving stripes (center decoration)
+    stripeOffset = (stripeOffset + speed*2) % 40;
+    ctx.fillStyle = "rgba(255,255,255,0.08)";
+    const stripeX = road.x + road.w/2 - 3;
+    for(let y=-40; y<H+40; y+=40){
+      ctx.fillRect(stripeX, y + stripeOffset, 6, 20);
+    }
+  }
+
+  function drawCar(){
+    const cx = laneCenter(car.lane);
+    car.x = cx - car.w/2;
+
+    // car body
+    ctx.save();
+    ctx.translate(car.x, car.y);
+
+    ctx.fillStyle = "#ffcc00";
+    roundRect(0,0,car.w,car.h,10,true);
+
+    // windows
+    ctx.fillStyle = "rgba(0,0,0,0.35)";
+    roundRect(8,10,car.w-16,22,8,true);
+    roundRect(10,40,car.w-20,16,8,true);
+
+    // wheels
+    ctx.fillStyle = "#111";
+    ctx.fillRect(-5, 12, 8, 18);
+    ctx.fillRect(-5, car.h-30, 8, 18);
+    ctx.fillRect(car.w-3, 12, 8, 18);
+    ctx.fillRect(car.w-3, car.h-30, 8, 18);
+
+    ctx.restore();
+  }
+
+  function drawObstacle(o){
+    const cx = laneCenter(o.lane);
+    const x = cx - o.w/2;
+
+    ctx.save();
+    ctx.translate(x, o.y);
+
+    if (o.kind === "cone"){
+      ctx.fillStyle = "#ff6b6b";
+      roundRect(0,0,o.w,o.h,8,true);
+      ctx.fillStyle = "rgba(255,255,255,0.25)";
+      ctx.fillRect(6, 8, o.w-12, 6);
+      ctx.fillRect(6, 20, o.w-12, 6);
+    } else {
+      ctx.fillStyle = "#60a5fa";
+      roundRect(0,0,o.w,o.h,10,true);
+      ctx.fillStyle = "rgba(0,0,0,0.35)";
+      roundRect(7,10,o.w-14,18,7,true);
+      roundRect(9,36,o.w-18,14,7,true);
+      ctx.fillStyle = "#111";
+      ctx.fillRect(-4, 12, 7, 16);
+      ctx.fillRect(-4, o.h-28, 7, 16);
+      ctx.fillRect(o.w-3, 12, 7, 16);
+      ctx.fillRect(o.w-3, o.h-28, 7, 16);
+    }
+    ctx.restore();
+
+    // store real rect for collision
+    o.x = x;
+  }
+
+  function roundRect(x,y,w,h,r,fill){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+    if(fill) ctx.fill();
+    else ctx.stroke();
+  }
+
+  function loop(){
+    drawRoad();
+
+    if (running){
+      // score increases over time
+      score += 1;
+      updateDifficulty();
+
+      // spawn obstacles
+      if (Math.random() < obstacleRate){
+        spawnObstacle();
+      }
+
+      // move obstacles
+      for (let i = obstacles.length - 1; i >= 0; i--){
+        obstacles[i].y += speed * 3.1;
+        if (obstacles[i].y > H + 120){
+          obstacles.splice(i,1);
+        }
+      }
+    }
+
+    // draw obstacles
+    obstacles.forEach(drawObstacle);
+
+    // draw player car
+    drawCar();
+
+    // collision check
+    if (running){
+      const playerRect = { x: car.x, y: car.y, w: car.w, h: car.h };
+      for (const o of obstacles){
+        const oRect = { x: o.x, y: o.y, w: o.w, h: o.h };
+        if (rectsHit(playerRect, oRect)){
+          gameOver();
+          break;
+        }
+      }
+    }
+
+    // UI update not every frame heavy (but ok)
+    if (running){
+      scoreEl.textContent = score;
+      levelEl.textContent = level;
+      bestEl.textContent = best;
+    }
+
+    requestAnimationFrame(loop);
+  }
+
+  // init
+  bestEl.textContent = best;
+  updateUI();
+
+  // show initial overlay text on canvas
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = "#fff";
+  ctx.font = "900 22px system-ui, Arial";
+  ctx.textAlign = "center";
+  ctx.fillText("Legend Car Racing", W/2, H/2 - 10);
+  ctx.font = "700 14px system-ui, Arial";
+  ctx.fillText("Press START (or swipe left/right)", W/2, H/2 + 18);
+
+  loop();
+})();
+</script>
+</body>
+</html>
